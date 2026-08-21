@@ -1,14 +1,10 @@
 ﻿using IWshRuntimeLibrary;
-using Microsoft.Win32;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -18,25 +14,23 @@ namespace FlickUAC
 {
     public partial class MainWindow : Window
     {
-        private static readonly string registryPath = @"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+        private static readonly string taskSchedulerPath = @"\FlickUAC\TaskScheduler";
         string[] supportedLanguages = { "en-US", "zh-CN", "zh-TW" };
         string[] autoSeachProcessName = {
-        "Endfield",      // 明日方舟：終末地
-        "GenshinImpact", // 原神
-        "YuanShen",      // 原神 (陸版)
-        "StarRail",      // 崩壞：星穹鐵道
+        "Endfield",        // 明日方舟：終末地
+        "GenshinImpact",   // 原神
+        "YuanShen",        // 原神 (陸版)
+        "StarRail",        // 崩壞：星穹鐵道
         "ZenlessZoneZero", // 絕區零
         "Wuthering Waves", // 鳴潮
-        "Project_Mugen",  // 代號：無限
-        "BH3",           // 崩壞 3rd
-        "Naraka"         // 永劫無間
+        "Project_Mugen",   // 代號：無限
+        "BH3",             // 崩壞 3rd
+        "Naraka"           // 永劫無間
         };
         private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-
         private static extern bool QueryFullProcessImageName([In] IntPtr hProcess, [In] int dwFlags, [Out] StringBuilder lpExeName, [In, Out] ref int lpdwSize);
         [DllImport("kernel32.dll", SetLastError = true)]
-
         private static extern IntPtr OpenProcess(uint processAccess, bool bInheritHandle, int processId);
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -47,6 +41,8 @@ namespace FlickUAC
         {
             public required string ItemPath { get; set; }
             public required ImageSource Icon { get; set; }
+
+            public required string taskSchedulerName { get; set; }
 
             public event PropertyChangedEventHandler? PropertyChanged;
             protected void OnPropertyChanged([CallerMemberName] string? name = null)
@@ -60,44 +56,92 @@ namespace FlickUAC
             public required string NativeName { get; set; }
         }
         public ObservableCollection<UacItem> DisplayItems { get; set; } = new();
-        
+
         public class languageResource
         {
             public static languageResource Current { get; } = new languageResource();
+            public string CantExecuteSchtasks => Get("cantExecuteSchtasks");
             public string Error => Get("error");
             public string Message => Get("message");
             public string NoActionTaken => Get("noActionTaken");
-            public string ThisFeatureRequiresAdministratorPrivileges => Get("thisFeatureRequiresAdministratorPrivileges");
             public string ReFlash => Get("ReFlash");
-            public string RegistryValueAdded => Get("registryValueAdded");
-            public string RegistryValueDeleted => Get("registryValueDeleted");
+            public string TaskSchedulerAdded => Get("taskSchedulerAdded");
+            public string TaskSchedulerDeleted => Get("taskSchedulerDeleted");
+            public string taskSchedulerExistedWhetherCover => Get("taskSchedulerExistedWhetherCover");
             public string TheSelectedFilePathIs => Get("theSelectedFilePathIs");
-            public string WhetherToDeleteTheValue => Get("whetherToDeleteTheValue");
+            public string WhetherToDeleteThisTaskScheduler => Get("whetherToDeleteThisTaskScheduler");
             private string Get(string key)
             {
                 return System.Windows.Application.Current.TryFindResource(key)?.ToString() ?? $"[{key}]";
             }
         }
-    
-        private void AddItemToRegistry(string selectedFilePath)
+
+        private void AddItemToTaskScheduler(string selectedFilePath)
         {
-            MessageBoxResult result = MessageBox.Show(
+            MessageBoxResult askResult = MessageBox.Show(
                         $"{languageResource.Current.TheSelectedFilePathIs}\n{selectedFilePath}",
                         languageResource.Current.Message,
                         MessageBoxButton.YesNo,
                         MessageBoxImage.Question);
-            if (result == MessageBoxResult.Yes)
+            if (askResult == MessageBoxResult.Yes)
             {
                 try
                 {
-                    using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(registryPath))
+                    string filePath = System.IO.Path.GetFileNameWithoutExtension(selectedFilePath);
+                    string pathMD5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.UTF8.GetBytes(selectedFilePath)));
+                    string taskName = $"FlickUAC_{filePath}_{pathMD5}";// 產生唯一且不含特殊字元的任務名稱
+                    if (DisplayItems.Any(item => item.ItemPath == selectedFilePath))
                     {
-                        key.SetValue(selectedFilePath, "RunAsInvoker");
+                        if (MessageBox.Show(languageResource.Current.taskSchedulerExistedWhetherCover, languageResource.Current.Message, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.No)
+                        {
+                            MessageBox.Show(languageResource.Current.NoActionTaken, languageResource.Current.Message, MessageBoxButton.OK, MessageBoxImage.Information);
+                            return;
+                        }
+                    }
+                    // 設定 schtasks 參數：
+                    // /create : 建立任務
+                    // /tn     : 任務名稱
+                    // /tr     : 執行的檔案路徑 (用引號包裹避免路徑空格問題)
+                    // /sc     : 觸發時機 (ONLOGON 代表登入時，但手動 /run 時不受限)
+                    // /sd     : 開始日期
+                    // /st     : 開始時間
+                    // /rl     : 權限等級 (HIGHEST 代表以系統管理員權限執行)
+                    // /f      : 強制覆蓋已存在同名任務
+                    ProcessStartInfo startInfo = new ProcessStartInfo
+                    {
+                        FileName = "schtasks.exe",
+                        Arguments = $"/create /tn \"\\FlickUAC\\TaskScheduler\\{taskName}\" /tr \"\\\"{selectedFilePath}\\\"\" /sc ONCE /sd {DateTime.Now.ToString("yyyy/MM/dd")} /st {DateTime.Now.ToString("HH:mm")} /rl HIGHEST /f",
+                        CreateNoWindow = true,
+                        UseShellExecute = false,
+                        RedirectStandardError = true,
+                        StandardErrorEncoding = System.Text.Encoding.Default
+                    };
+                    bool isSuccess = false;
+                    string errorMessage = string.Empty;
+
+                    using (Process? proc = Process.Start(startInfo))
+                    {
+                        if (proc == null)
+                        {
+                            throw new Exception(languageResource.Current.CantExecuteSchtasks);
+                        }
+                        errorMessage = proc.StandardError.ReadToEnd().Trim();
+                        proc.WaitForExit();
+                        isSuccess = proc.ExitCode == 0;
+                    }
+
+                    if (isSuccess)
+                    {
                         MessageBox.Show(
-                            languageResource.Current.RegistryValueAdded,
+                            languageResource.Current.TaskSchedulerAdded,
                             languageResource.Current.Message,
                             MessageBoxButton.OK,
                             MessageBoxImage.Information);
+                        ReflashTaskSchedulerItem();
+                    }
+                    else
+                    {
+                        throw new Exception(errorMessage);
                     }
                 }
                 catch (Exception ex)
@@ -109,9 +153,9 @@ namespace FlickUAC
             {
                 MessageBox.Show(languageResource.Current.NoActionTaken, languageResource.Current.Message, MessageBoxButton.OK, MessageBoxImage.Information);
             }
-            ReFlashItemPath();
+            ReflashTaskSchedulerItem();
         }
-   
+
         private void ChangeLanguage(string languageCode)
         {
             string uriPath = $"/Resource/Language/{languageCode}.xaml";
@@ -119,13 +163,12 @@ namespace FlickUAC
             try
             {
                 ResourceDictionary newDict = new ResourceDictionary { Source = uri };
-                var mergedDicts = Application.Current.Resources.MergedDictionaries;
-                for (int i = 0; i < mergedDicts.Count; i++)
+                Collection<ResourceDictionary> mergedDicts = Application.Current.Resources.MergedDictionaries;
+                for (int i = mergedDicts.Count - 1; i >= 0; i--)
                 {
                     if (mergedDicts[i].Source != null && mergedDicts[i].Source.OriginalString.Contains("/Language/"))
                     {
                         mergedDicts.RemoveAt(i);
-                        break;
                     }
                 }
                 mergedDicts.Add(newDict);
@@ -155,73 +198,185 @@ namespace FlickUAC
                     CloseHandle(hProcess);
                 }
             }
-            return null;
+            return "";
         }
- 
-        private bool ReFlashItemPath()
+
+        private bool ReflashTaskSchedulerItem()
         {
             bool hasValue = false;
             DisplayItems.Clear();
+
             try
             {
-                using (RegistryKey? key = Registry.CurrentUser.OpenSubKey(registryPath))
+                // 第一階段：使用 cmd + findstr 快速抓出該資料夾下所有的 TaskName
+                ProcessStartInfo findTasksInfo = new ProcessStartInfo
                 {
-                    if (key != null)
+                    FileName = "cmd.exe",
+                    Arguments = $"/c schtasks /query /fo LIST | findstr /I \"{taskSchedulerPath}\"",
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    StandardOutputEncoding = System.Text.Encoding.Default
+                };
+
+                List<string> taskNames = new List<string>();
+
+                using (Process? proc = Process.Start(findTasksInfo))
+                {
+                    if (proc != null)
                     {
-                        foreach (string valueName in key.GetValueNames())
+                        string findOutput = proc.StandardOutput.ReadToEnd();
+                        proc.WaitForExit();
+
+                        if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(findOutput))
                         {
-                            if (key.GetValue(valueName)?.ToString()?.Contains("RunAsInvoker") == true)
+                            string[] lines = findOutput.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                            foreach (string line in lines)
                             {
-                                hasValue = true;
-                                ImageSource iconSource;
-                                try
+                                // 剖析出 TaskName 行（例如: "TaskName:  \FlickUAC\TaskScheduler\Task_MD5"）
+                                if (line.Contains("TaskName:", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(valueName))
+                                    int colonIndex = line.IndexOf(':');
+                                    if (colonIndex > 0)
                                     {
-                                        iconSource = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
-                                            icon!.Handle, System.Windows.Int32Rect.Empty,
-                                            System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+                                        string fullTaskName = line.Substring(colonIndex + 1).Trim();
+                                        taskNames.Add(fullTaskName);
                                     }
                                 }
-                                catch
-                                {
-                                    using (var defaultIcon = System.Drawing.SystemIcons.Application)
-                                    {
-                                        iconSource = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
-                                            defaultIcon.Handle, System.Windows.Int32Rect.Empty,
-                                            System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
-                                    }
-                                }
-                                DisplayItems.Add(new UacItem { ItemPath = valueName, Icon = iconSource });
                             }
                         }
                     }
                 }
+
+                // 第二階段：針對抓到的每個具體 TaskName 查詢詳細 list 資料
+                foreach (string taskName in taskNames)
+                {
+                    ProcessStartInfo queryDetailInfo = new ProcessStartInfo
+                    {
+                        FileName = "schtasks.exe",
+                        Arguments = $"/query /tn \"{taskName}\" /fo list /v",
+                        CreateNoWindow = true,
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        StandardOutputEncoding = System.Text.Encoding.Default
+                    };
+
+                    using (Process? proc = Process.Start(queryDetailInfo))
+                    {
+                        if (proc == null) continue;
+
+                        string output = proc.StandardOutput.ReadToEnd();
+                        proc.WaitForExit();
+
+                        if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(output))
+                        {
+                            string[] lines = output.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                            string? targetLine = lines.FirstOrDefault(l => l.Contains("Task To Run:", StringComparison.OrdinalIgnoreCase));
+                            if (!string.IsNullOrEmpty(targetLine))
+                            {
+                                string[] filePath = targetLine.Split('"');
+                                string executablePath = string.Empty;
+                                if (filePath.Length > 1)
+                                {
+                                    // 有成功切出雙引號內部的路徑
+                                    executablePath = filePath[1].Trim();
+                                }
+                                else
+                                {
+                                    // 若路徑當初建立時沒有引號 (例如 Task To Run:  C:\Windows\notepad.exe)，則取冒號後面的完整字串
+                                    int colonIndex = targetLine.IndexOf(':');
+                                    if (colonIndex > 0)
+                                    {
+                                        executablePath = targetLine.Substring(colonIndex + 1).Trim();
+                                    }
+                                    if (colonIndex > 0)
+                                    {
+                                        executablePath = lines[9].Substring(colonIndex + 1).Trim();
+                                    }
+                                }
+
+                                // 確認提取出來的路徑不為空，寫入清單
+                                if (!string.IsNullOrEmpty(executablePath))
+                                {
+                                    hasValue = true;
+
+                                    // 提取圖示
+                                    ImageSource iconSource = GetBitmapSourceFromPath(executablePath);
+
+                                    // 加入 DisplayItems 集合
+                                    DisplayItems.Add(new UacItem
+                                    {
+                                        ItemPath = executablePath,
+                                        Icon = iconSource,
+                                        taskSchedulerName = taskName,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
                 ItemList.ItemsSource = DisplayItems;
                 ItemList.UnselectAll();
             }
             catch (Exception ex)
             {
-                string errorTitle = languageResource.Current.Error;
-                MessageBox.Show(ex.Message, errorTitle, MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(ex.Message, languageResource.Current.Error, MessageBoxButton.OK, MessageBoxImage.Error);
             }
+
             return hasValue;
+        }
+
+        // 輔助：提取圖示並釋放 Win32 Handle
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+        private ImageSource GetBitmapSourceFromPath(string path)
+        {
+            try
+            {
+                using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(path))
+                {
+                    if (icon != null)
+                    {
+                        ImageSource bs = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
+                            icon.Handle,
+                            System.Windows.Int32Rect.Empty,
+                            System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+
+                        DestroyIcon(icon.Handle);
+                        return bs;
+                    }
+                }
+            }
+            catch { }
+
+            using (var defaultIcon = System.Drawing.SystemIcons.Application)
+            {
+                ImageSource bs = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
+                    defaultIcon.Handle,
+                    System.Windows.Int32Rect.Empty,
+                    System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+
+                DestroyIcon(defaultIcon.Handle);
+                return bs;
+            }
         }
 
         public MainWindow()
         {
             InitializeComponent();
-            var languages = supportedLanguages.Select(code =>
+            List<LanguageItem> languages = supportedLanguages.Select(code =>
             {
                 string nativeName;
-                    try
-                    {
-                        nativeName = new CultureInfo(code).NativeName;
-                    }
-                    catch
-                    {
-                        nativeName = code;
-                    }
+                try
+                {
+                    nativeName = new CultureInfo(code).NativeName;
+                }
+                catch
+                {
+                    nativeName = code;
+                }
                 return new LanguageItem { Code = code, NativeName = nativeName };
             }).ToList();
             LanguageMenu.ItemsSource = languages;
@@ -236,32 +391,56 @@ namespace FlickUAC
             {
                 LanguageMenu.SelectedIndex = 0;
             }
+            ReflashTaskSchedulerItem();
+        }
 
-            ReFlashItemPath();
+        private void AddLink_Click(object sender, RoutedEventArgs e)
+        {
+            var selectedItems = ItemList.SelectedItems.Cast<UacItem>().ToList();
+
+            if (selectedItems.Count == 0) return;
+            foreach (var item in selectedItems)
+            {
+                try
+                {
+                    string safeFileName = System.IO.Path.GetFileNameWithoutExtension(item.ItemPath);
+
+                    // 設定另存新檔對話方塊
+                    var saveFileDialog = new Microsoft.Win32.SaveFileDialog
+                    {
+                        FileName = $"{safeFileName} (No UAC)",
+                        DefaultExt = ".lnk",
+                        Filter = "快捷方式 (*.lnk)|*.lnk|所有檔案 (*.*)|*.*"
+                    };
+
+                    // 開啟檔案總管儲存視窗
+                    if (saveFileDialog.ShowDialog() == true)
+                    {
+                        string shortcutPath = saveFileDialog.FileName;
+
+                        WshShell shell = new WshShell();
+                        IWshShortcut shortcut = (IWshShortcut)shell.CreateShortcut(shortcutPath);
+
+                        // 捷徑目標指向 schtasks.exe 執行該任務
+                        shortcut.TargetPath = "schtasks.exe";
+                        shortcut.Arguments = $"/run /tn \"{item.taskSchedulerName}\"";
+
+                        // 設定捷徑圖示為原始 .exe 的圖示
+                        shortcut.IconLocation = $"{item.ItemPath}, 0";
+                        shortcut.WorkingDirectory = System.IO.Path.GetDirectoryName(item.ItemPath);
+
+                        shortcut.Save();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(ex.Message, languageResource.Current.Error, MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            }
         }
 
         private void AutoSearch_Click(object sender, RoutedEventArgs e)
         {
-    if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
-            {
-                try
-                {
-                    ProcessStartInfo startInfo = new ProcessStartInfo();
-                    startInfo.UseShellExecute = true;
-                    startInfo.WorkingDirectory = Environment.CurrentDirectory;
-                    startInfo.FileName = Process.GetCurrentProcess().MainModule.FileName;
-                    startInfo.Verb = "runas";
-                    Process.Start(startInfo);
-                    System.Windows.Application.Current.Shutdown();
-                    return;
-                }
-                catch
-                {
-                    MessageBox.Show(languageResource.Current.ThisFeatureRequiresAdministratorPrivileges, languageResource.Current.Error, MessageBoxButton.OK, MessageBoxImage.Error);
-                    return;
-                }
-            }
-
             try
             {
                 foreach (var processName in autoSeachProcessName)
@@ -275,7 +454,7 @@ namespace FlickUAC
                             string path = GetExecutablePath(item.Id);
                             if (!string.IsNullOrEmpty(path))
                             {
-                                AddItemToRegistry(path);
+                                AddItemToTaskScheduler(path);
                             }
                         }
                         catch (Exception ex)
@@ -306,7 +485,7 @@ namespace FlickUAC
                 if (openFileDialog.ShowDialog() == true)
                 {
                     string selectedFilePath = openFileDialog.FileName;
-                    AddItemToRegistry(selectedFilePath);
+                    AddItemToTaskScheduler(selectedFilePath);
                 }
             }
             catch (Exception ex)
@@ -322,23 +501,63 @@ namespace FlickUAC
             if (selectedItems.Count == 0) return;
             foreach (var item in selectedItems)
             {
-                string message = $"{languageResource.Current.WhetherToDeleteTheValue}\n{item.ItemPath}";
+                string message = $"{languageResource.Current.WhetherToDeleteThisTaskScheduler}\n{item.ItemPath}";
                 if (MessageBox.Show(message, languageResource.Current.Message, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
                 {
                     try
                     {
-                        using (RegistryKey? key = Registry.CurrentUser.OpenSubKey(registryPath, true))
+
+                        // 產生唯一且不含特殊字元的任務名稱
+                        // 設定 schtasks 參數：
+                        // /create : 建立任務
+                        // /tn     : 任務名稱
+                        // /tr     : 執行的檔案路徑 (用引號包裹避免路徑空格問題)
+                        // /sc     : 觸發時機 (ONLOGON 代表登入時，但手動 /run 時不受限)
+                        // /sd     : 開始日期
+                        // /st     : 開始時間
+                        // /rl     : 權限等級 (HIGHEST 代表以系統管理員權限執行)
+                        // /f      : 強制覆蓋已存在同名任務
+                        ProcessStartInfo startInfo = new ProcessStartInfo
                         {
-                            if (key == null) return;
-                            key.DeleteValue(item.ItemPath, false);
-                            DisplayItems.Remove(item);
+                            FileName = "schtasks.exe",
+                            Arguments = $"/delete /tn \"{item.taskSchedulerName}\" /f",
+                            CreateNoWindow = true,
+                            UseShellExecute = false,
+                            RedirectStandardError = true,
+                            StandardErrorEncoding = System.Text.Encoding.Default
+                        };
+                        bool isSuccess = false;
+                        string errorMessage = string.Empty;
+
+                        using (Process? proc = Process.Start(startInfo))
+                        {
+                            if (proc == null)
+                            {
+                                throw new Exception(languageResource.Current.CantExecuteSchtasks);
+                            }
+                            errorMessage = proc.StandardError.ReadToEnd().Trim();
+                            proc.WaitForExit();
+                            isSuccess = proc.ExitCode == 0;
                         }
-                        MessageBox.Show(languageResource.Current.RegistryValueDeleted, languageResource.Current.Message, MessageBoxButton.OK, MessageBoxImage.Information);
+
+                        if (isSuccess)
+                        {
+                            MessageBox.Show(
+                                languageResource.Current.TaskSchedulerDeleted,
+                                languageResource.Current.Message,
+                                MessageBoxButton.OK,
+                                MessageBoxImage.Information);
+                        }
+                        else
+                        {
+                            throw new Exception(errorMessage);
+                        }
                     }
                     catch (Exception ex)
                     {
                         MessageBox.Show(ex.Message, languageResource.Current.Error, MessageBoxButton.OK, MessageBoxImage.Error);
                     }
+                    ReflashTaskSchedulerItem();
                 }
             }
         }
@@ -355,23 +574,13 @@ namespace FlickUAC
             var selectedItems = ItemList.SelectedItems.Cast<UacItem>().ToList();
             foreach (var item in selectedItems)
             {
-
-                if (System.IO.File.Exists(item.ItemPath))
+                try
                 {
                     Process.Start("explorer.exe", $"/select,\"{item.ItemPath}\"");
                 }
-                else
+                catch (Exception ex)
                 {
-                    string? directory = item.ItemPath;
-                    do
-                    {
-                        if (Directory.Exists(directory))
-                        {
-                            Process.Start("explorer.exe", $"\"{directory}\"");
-                            break;
-                        }
-                        directory = System.IO.Path.GetDirectoryName(directory);
-                    } while (!System.IO.File.Exists(directory));
+                    MessageBox.Show(ex.Message, languageResource.Current.Error, MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             }
         }
@@ -384,7 +593,7 @@ namespace FlickUAC
             }
         }
 
-        private async void Window_DragOver(object sender, DragEventArgs e)
+        private void Window_DragOver(object sender, DragEventArgs e)
         {
             e.Effects = DragDropEffects.None;
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
@@ -396,7 +605,7 @@ namespace FlickUAC
             e.Handled = true;
         }
 
-        private async void Window_Drop(object sender, DragEventArgs e)
+        private void Window_Drop(object sender, DragEventArgs e)
         {
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
@@ -407,7 +616,7 @@ namespace FlickUAC
                     {
                         try
                         {
-                            AddItemToRegistry(((IWshShortcut)new WshShell().CreateShortcut(file)).TargetPath);
+                            AddItemToTaskScheduler(((IWshShortcut)new WshShell().CreateShortcut(file)).TargetPath);
                         }
                         catch (Exception ex)
                         {
@@ -415,7 +624,7 @@ namespace FlickUAC
                         }
                     }
                     else
-                        AddItemToRegistry(file);
+                        AddItemToTaskScheduler(file);
                 }
             }
         }
