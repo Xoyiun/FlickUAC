@@ -9,7 +9,7 @@ on:
       version:
         description: 'Version override (without leading "v", e.g. 1.0.0)'
         required: false
-        default: '0.0.0-dev'
+        default: 'v'
 
 permissions:
   contents: write
@@ -132,8 +132,9 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(github.ref_name, '-') || contains(inputs.version, '-') }}
           files: |
             release-assets/*.zip
             release-assets/SHA256SUMS.txt
