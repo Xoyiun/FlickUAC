@@ -1,0 +1,138 @@
+name: CD - Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override (without leading "v", e.g. 1.0.0)'
+        required: false
+        default: '0.0.0-dev'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PROJECT_PATH: FlickUAC/FlickUAC.csproj
+  APP_NAME: FlickUAC
+  DOTNET_VERSION: '10.0.x'
+  RID: win-x64
+
+jobs:
+  build:
+    name: Build (${{ matrix.variant }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: self-contained
+            self_contained: 'true'
+          - variant: framework-dependent
+            self_contained: 'false'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET ${{ env.DOTNET_VERSION }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "push") {
+            $raw = "${{ github.ref_name }}"
+            $ver = $raw -replace '^v', ''
+          } else {
+            $ver = "${{ inputs.version }}"
+            if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "0.0.0-dev" }
+          }
+          Write-Host "Resolved version: $ver"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Restore dependencies
+        shell: pwsh
+        run: dotnet restore "${{ env.PROJECT_PATH }}" -r ${{ env.RID }}
+
+      - name: Publish (${{ matrix.variant }})
+        shell: pwsh
+        run: |
+          $publishDir = "publish/${{ matrix.variant }}"
+          $publishArgs = @(
+            "${{ env.PROJECT_PATH }}"
+            '-c', 'Release'
+            '-r', '${{ env.RID }}'
+            '--self-contained', '${{ matrix.self_contained }}'
+            '--no-restore'
+            '-p:PublishSingleFile=true'
+            '-p:DebugType=none'
+            '-p:DebugSymbols=false'
+            '-p:Version=${{ steps.version.outputs.version }}'
+            '-o', $publishDir
+          )
+          if ('${{ matrix.self_contained }}' -eq 'true') {
+            $publishArgs += '-p:IncludeNativeLibrariesForSelfExtract=true'
+            $publishArgs += '-p:EnableCompressionInSingleFile=true'
+          }
+          dotnet publish @publishArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package zip
+        id: package
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $zipName = "${{ env.APP_NAME }}-v${ver}-${{ env.RID }}-${{ matrix.variant }}.zip"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "publish/${{ matrix.variant }}/*" -DestinationPath "dist/$zipName" -Force
+          Write-Host "Created dist/$zipName"
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-${{ matrix.variant }}
+          path: dist/${{ steps.package.outputs.zip_name }}
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem -Path release-assets -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Set-Content -Path release-assets/SHA256SUMS.txt -Encoding utf8NoBOM
+          Get-Content release-assets/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
