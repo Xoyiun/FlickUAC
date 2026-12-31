@@ -76,6 +76,14 @@ namespace FlickUAC
             }
         }
 
+        private static dynamic ConnectScheduler()
+        {
+            Type type = Type.GetTypeFromProgID("Schedule.Service", throwOnError: true)!;
+            dynamic service = Activator.CreateInstance(type)!;
+            service.Connect();
+            return service;
+        }
+
         private void AddItemToTaskScheduler(string selectedFilePath)
         {
             MessageBoxResult askResult = MessageBox.Show(
@@ -98,51 +106,28 @@ namespace FlickUAC
                             return;
                         }
                     }
-                    // 設定 schtasks 參數：
-                    // /create : 建立任務
-                    // /tn     : 任務名稱
-                    // /tr     : 執行的檔案路徑 (用引號包裹避免路徑空格問題)
-                    // /sc     : 觸發時機 (ONLOGON 代表登入時，但手動 /run 時不受限)
-                    // /sd     : 開始日期
-                    // /st     : 開始時間
-                    // /rl     : 權限等級 (HIGHEST 代表以系統管理員權限執行)
-                    // /f      : 強制覆蓋已存在同名任務
-                    ProcessStartInfo startInfo = new ProcessStartInfo
-                    {
-                        FileName = "schtasks.exe",
-                        Arguments = $"/create /tn \"\\FlickUAC\\TaskScheduler\\{taskName}\" /tr \"\\\"{selectedFilePath}\\\"\" /sc ONCE /sd {DateTime.Now.ToString("yyyy/MM/dd")} /st {DateTime.Now.ToString("HH:mm")} /rl HIGHEST /f",
-                        CreateNoWindow = true,
-                        UseShellExecute = false,
-                        RedirectStandardError = true,
-                        StandardErrorEncoding = System.Text.Encoding.Default
-                    };
-                    bool isSuccess = false;
-                    string errorMessage = string.Empty;
+                    dynamic service = ConnectScheduler();
+                    dynamic definition = service.NewTask(0);
+                    definition.Principal.RunLevel = 1;  // 以最高權限執行
+                    definition.Principal.LogonType = 3; // 僅在使用者登入時執行
+                    definition.Settings.DisallowStartIfOnBatteries = false;
+                    definition.Settings.StopIfGoingOnBatteries = false;
+                    definition.Settings.ExecutionTimeLimit = "PT0S"; // 不限制執行時間
+                    definition.Settings.Priority = 4; // 標準優先權 (預設 7 為低於標準)
 
-                    using (Process? proc = Process.Start(startInfo))
-                    {
-                        if (proc == null)
-                        {
-                            throw new Exception(languageResource.Current.CantExecuteSchtasks);
-                        }
-                        errorMessage = proc.StandardError.ReadToEnd().Trim();
-                        proc.WaitForExit();
-                        isSuccess = proc.ExitCode == 0;
-                    }
+                    dynamic action = definition.Actions.Create(0); // 0 = 執行程式
+                    action.Path = selectedFilePath;
+                    action.WorkingDirectory = System.IO.Path.GetDirectoryName(selectedFilePath);
 
-                    if (isSuccess)
-                    {
-                        MessageBox.Show(
-                            languageResource.Current.TaskSchedulerAdded,
-                            languageResource.Current.Message,
-                            MessageBoxButton.OK,
-                            MessageBoxImage.Information);
-                        ReflashTaskSchedulerItem();
-                    }
-                    else
-                    {
-                        throw new Exception(errorMessage);
-                    }
+                    // 6 = 建立或覆蓋，3 = 使用目前登入者的權杖
+                    service.GetFolder(@"\").RegisterTaskDefinition(
+                        $@"{taskSchedulerPath}\{taskName}", definition, 6, null, null, 3);
+
+                    MessageBox.Show(
+                        languageResource.Current.TaskSchedulerAdded,
+                        languageResource.Current.Message,
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
                 }
                 catch (Exception ex)
                 {
@@ -208,111 +193,35 @@ namespace FlickUAC
 
             try
             {
-                // 第一階段：使用 cmd + findstr 快速抓出該資料夾下所有的 TaskName
-                ProcessStartInfo findTasksInfo = new ProcessStartInfo
+                // 透過 COM API 讀取，不解析 schtasks 的文字輸出 (其語言會隨系統字碼頁改變)
+                dynamic? folder = null;
+                try
                 {
-                    FileName = "cmd.exe",
-                    Arguments = $"/c schtasks /query /fo LIST | findstr /I \"{taskSchedulerPath}\"",
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    StandardOutputEncoding = System.Text.Encoding.Default
-                };
-
-                List<string> taskNames = new List<string>();
-
-                using (Process? proc = Process.Start(findTasksInfo))
+                    folder = ConnectScheduler().GetFolder(taskSchedulerPath);
+                }
+                catch (System.IO.IOException)
                 {
-                    if (proc != null)
-                    {
-                        string findOutput = proc.StandardOutput.ReadToEnd();
-                        proc.WaitForExit();
-
-                        if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(findOutput))
-                        {
-                            string[] lines = findOutput.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
-                            foreach (string line in lines)
-                            {
-                                // 剖析出 TaskName 行（例如: "TaskName:  \FlickUAC\TaskScheduler\Task_MD5"）
-                                if (line.Contains("TaskName:", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    int colonIndex = line.IndexOf(':');
-                                    if (colonIndex > 0)
-                                    {
-                                        string fullTaskName = line.Substring(colonIndex + 1).Trim();
-                                        taskNames.Add(fullTaskName);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    // 尚未加入過任何項目，資料夾不存在
                 }
 
-                // 第二階段：針對抓到的每個具體 TaskName 查詢詳細 list 資料
-                foreach (string taskName in taskNames)
+                if (folder != null)
                 {
-                    ProcessStartInfo queryDetailInfo = new ProcessStartInfo
+                    foreach (dynamic task in folder.GetTasks(0))
                     {
-                        FileName = "schtasks.exe",
-                        Arguments = $"/query /tn \"{taskName}\" /fo list /v",
-                        CreateNoWindow = true,
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        StandardOutputEncoding = System.Text.Encoding.Default
-                    };
+                        dynamic actions = task.Definition.Actions;
+                        // 索引從 1 開始；Type 0 = 執行程式
+                        if (actions.Count == 0 || (int)actions[1].Type != 0) continue;
 
-                    using (Process? proc = Process.Start(queryDetailInfo))
-                    {
-                        if (proc == null) continue;
+                        string executablePath = ((string)actions[1].Path).Trim().Trim('"');
+                        if (string.IsNullOrEmpty(executablePath)) continue;
 
-                        string output = proc.StandardOutput.ReadToEnd();
-                        proc.WaitForExit();
-
-                        if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(output))
+                        hasValue = true;
+                        DisplayItems.Add(new UacItem
                         {
-                            string[] lines = output.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
-                            string? targetLine = lines.FirstOrDefault(l => l.Contains("Task To Run:", StringComparison.OrdinalIgnoreCase));
-                            if (!string.IsNullOrEmpty(targetLine))
-                            {
-                                string[] filePath = targetLine.Split('"');
-                                string executablePath = string.Empty;
-                                if (filePath.Length > 1)
-                                {
-                                    // 有成功切出雙引號內部的路徑
-                                    executablePath = filePath[1].Trim();
-                                }
-                                else
-                                {
-                                    // 若路徑當初建立時沒有引號 (例如 Task To Run:  C:\Windows\notepad.exe)，則取冒號後面的完整字串
-                                    int colonIndex = targetLine.IndexOf(':');
-                                    if (colonIndex > 0)
-                                    {
-                                        executablePath = targetLine.Substring(colonIndex + 1).Trim();
-                                    }
-                                    if (colonIndex > 0)
-                                    {
-                                        executablePath = lines[9].Substring(colonIndex + 1).Trim();
-                                    }
-                                }
-
-                                // 確認提取出來的路徑不為空，寫入清單
-                                if (!string.IsNullOrEmpty(executablePath))
-                                {
-                                    hasValue = true;
-
-                                    // 提取圖示
-                                    ImageSource iconSource = GetBitmapSourceFromPath(executablePath);
-
-                                    // 加入 DisplayItems 集合
-                                    DisplayItems.Add(new UacItem
-                                    {
-                                        ItemPath = executablePath,
-                                        Icon = iconSource,
-                                        taskSchedulerName = taskName,
-                                    });
-                                }
-                            }
-                        }
+                            ItemPath = executablePath,
+                            Icon = GetBitmapSourceFromPath(executablePath),
+                            taskSchedulerName = (string)task.Path,
+                        });
                     }
                 }
 
@@ -507,51 +416,12 @@ namespace FlickUAC
                     try
                     {
 
-                        // 產生唯一且不含特殊字元的任務名稱
-                        // 設定 schtasks 參數：
-                        // /create : 建立任務
-                        // /tn     : 任務名稱
-                        // /tr     : 執行的檔案路徑 (用引號包裹避免路徑空格問題)
-                        // /sc     : 觸發時機 (ONLOGON 代表登入時，但手動 /run 時不受限)
-                        // /sd     : 開始日期
-                        // /st     : 開始時間
-                        // /rl     : 權限等級 (HIGHEST 代表以系統管理員權限執行)
-                        // /f      : 強制覆蓋已存在同名任務
-                        ProcessStartInfo startInfo = new ProcessStartInfo
-                        {
-                            FileName = "schtasks.exe",
-                            Arguments = $"/delete /tn \"{item.taskSchedulerName}\" /f",
-                            CreateNoWindow = true,
-                            UseShellExecute = false,
-                            RedirectStandardError = true,
-                            StandardErrorEncoding = System.Text.Encoding.Default
-                        };
-                        bool isSuccess = false;
-                        string errorMessage = string.Empty;
-
-                        using (Process? proc = Process.Start(startInfo))
-                        {
-                            if (proc == null)
-                            {
-                                throw new Exception(languageResource.Current.CantExecuteSchtasks);
-                            }
-                            errorMessage = proc.StandardError.ReadToEnd().Trim();
-                            proc.WaitForExit();
-                            isSuccess = proc.ExitCode == 0;
-                        }
-
-                        if (isSuccess)
-                        {
-                            MessageBox.Show(
-                                languageResource.Current.TaskSchedulerDeleted,
-                                languageResource.Current.Message,
-                                MessageBoxButton.OK,
-                                MessageBoxImage.Information);
-                        }
-                        else
-                        {
-                            throw new Exception(errorMessage);
-                        }
+                        ConnectScheduler().GetFolder(@"\").DeleteTask(item.taskSchedulerName, 0);
+                        MessageBox.Show(
+                            languageResource.Current.TaskSchedulerDeleted,
+                            languageResource.Current.Message,
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Information);
                     }
                     catch (Exception ex)
                     {
