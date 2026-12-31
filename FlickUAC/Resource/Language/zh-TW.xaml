@@ -2,13 +2,14 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
     
-    <sys:String x:Key="AddLink">新增捷徑</sys:String>
-    <sys:String x:Key="AutoSearch">自動搜尋</sys:String>
-    <sys:String x:Key="CantExecuteSchtasks">無法執行 schtasks</sys:String>
+    <sys:String x:Key="establishLink">建立捷徑</sys:String>
+    <sys:String x:Key="autoSearch">自動搜尋</sys:String>
+    <sys:String x:Key="cantExecuteSchtasks">無法執行 schtasks</sys:String>
     <sys:String x:Key="error">錯誤</sys:String>
-    <sys:String x:Key="ItemAdd">新增</sys:String>
-    <sys:String x:Key="ItemDelete">刪除</sys:String>
-    <sys:String x:Key="ItemLocation">位置</sys:String>
+    <sys:String x:Key="itemAdd">新增</sys:String>
+    <sys:String x:Key="itemDelete">刪除</sys:String>
+    <sys:String x:Key="itemArguments">參數</sys:String>
+    <sys:String x:Key="itemLocation">位置</sys:String>
     <sys:String x:Key="message">訊息</sys:String>
     <sys:String x:Key="noActionTaken">未執行任何動作</sys:String>
     <sys:String x:Key="taskSchedulerAdded">工作排程值已新增</sys:String>
@@ -16,4 +17,8 @@
     <sys:String x:Key="taskSchedulerDeleted">工作排程值已刪除</sys:String>
     <sys:String x:Key="theSelectedFilePathIs">選擇的檔案路徑是：</sys:String>
     <sys:String x:Key="whetherToDeleteThisTaskScheduler">是否刪除此工作排程：</sys:String>
+    <sys:String x:Key="launchParametersCanBeLeftBlank">啟動參數（可留空）：</sys:String>
+    <sys:String x:Key="launchParameters">啟動參數</sys:String>
+    <sys:String x:Key="cancel">取消</sys:String>
+    <sys:String x:Key="ok">確定</sys:String>
 </ResourceDictionary>

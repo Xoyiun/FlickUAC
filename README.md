@@ -68,6 +68,10 @@
 * **作用**：切換介面顯示語言。
 * **用法**：點擊語言切換按鈕。程式將即時從 `xaml` 語系檔案重新映射介面字串，實現 Runtime 狀態下的介面語系更換，無需重新啟動程式。
 
+### 7. 啟動參數
+* **作用**：啟動程式時附加自訂參數。
+* **用法**：加入項目時可在視窗中輸入參數，不需要可留空；拖入捷徑時會自動帶入捷徑原有的參數。已加入的項目可選取後點擊「參數」修改。
+
 ---
 
 ## 技術規格
@@ -161,6 +165,10 @@ Aims to bypass repetitive and meaningless User Account Control (UAC) elevation r
 ### 6. Language Switch
 * **Function**: Switch the display language of the interface.
 * **Usage**: Click the language switch button. The application will dynamically remap UI strings from `xaml` localization files at runtime without requiring a restart.
+
+### 7. Launch Arguments
+* **Function**: Start the program with custom arguments.
+* **Usage**: Enter arguments in the window shown when adding an item, or leave it empty. Dropping a shortcut fills in the shortcut's own arguments. For existing items, select them and click "Arguments".
 
 ---
 

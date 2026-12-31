@@ -2,13 +2,14 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
 
-    <sys:String x:Key="AddLink">Add Link</sys:String>
-    <sys:String x:Key="AutoSearch">Auto Search</sys:String>
-    <sys:String x:Key="CantExecuteSchtasks">Cannot execute schtasks</sys:String>
+    <sys:String x:Key="establishLink">Establish Link</sys:String>
+    <sys:String x:Key="autoSearch">Auto Search</sys:String>
+    <sys:String x:Key="cantExecuteSchtasks">Cannot execute schtasks</sys:String>
     <sys:String x:Key="error">Error</sys:String>
-    <sys:String x:Key="ItemAdd">Add</sys:String>
-    <sys:String x:Key="ItemDelete">Delete</sys:String>
-    <sys:String x:Key="ItemLocation">Location</sys:String>
+    <sys:String x:Key="itemAdd">Add</sys:String>
+    <sys:String x:Key="itemDelete">Delete</sys:String>
+    <sys:String x:Key="itemArguments">Arguments</sys:String>
+    <sys:String x:Key="itemLocation">Location</sys:String>
     <sys:String x:Key="message">Message</sys:String>
     <sys:String x:Key="noActionTaken">No action taken</sys:String>
     <sys:String x:Key="taskSchedulerAdded">Task scheduler value added</sys:String>
@@ -16,4 +17,8 @@
     <sys:String x:Key="taskSchedulerDeleted">Task scheduler value deleted</sys:String>
     <sys:String x:Key="theSelectedFilePathIs">The selected file path is:</sys:String>
     <sys:String x:Key="whetherToDeleteThisTaskScheduler">Whether to delete this task scheduler:</sys:String>
+    <sys:String x:Key="launchParametersCanBeLeftBlank">Launch arguments (optional):</sys:String>
+    <sys:String x:Key="launchParameters">Launch arguments</sys:String>
+    <sys:String x:Key="cancel">Cancel</sys:String>
+    <sys:String x:Key="ok">OK</sys:String>
 </ResourceDictionary>

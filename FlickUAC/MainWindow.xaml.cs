@@ -1,4 +1,4 @@
-﻿using IWshRuntimeLibrary;
+﻿using WindowsShortcutFactory;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -44,6 +44,10 @@ namespace FlickUAC
 
             public required string taskSchedulerName { get; set; }
 
+            public string Arguments { get; set; } = "";
+
+            public string DisplayText => Arguments.Length > 0 ? $"{ItemPath} {Arguments}" : ItemPath;
+
             public event PropertyChangedEventHandler? PropertyChanged;
             protected void OnPropertyChanged([CallerMemberName] string? name = null)
             {
@@ -68,7 +72,6 @@ namespace FlickUAC
             public string TaskSchedulerAdded => Get("taskSchedulerAdded");
             public string TaskSchedulerDeleted => Get("taskSchedulerDeleted");
             public string taskSchedulerExistedWhetherCover => Get("taskSchedulerExistedWhetherCover");
-            public string TheSelectedFilePathIs => Get("theSelectedFilePathIs");
             public string WhetherToDeleteThisTaskScheduler => Get("whetherToDeleteThisTaskScheduler");
             private string Get(string key)
             {
@@ -84,14 +87,22 @@ namespace FlickUAC
             return service;
         }
 
-        private void AddItemToTaskScheduler(string selectedFilePath)
+        /// <summary>讓使用者確認路徑並編輯參數，取消時回傳 null。</summary>
+        private string? AskArguments(string executablePath, string arguments)
         {
-            MessageBoxResult askResult = MessageBox.Show(
-                        $"{languageResource.Current.TheSelectedFilePathIs}\n{selectedFilePath}",
-                        languageResource.Current.Message,
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Question);
-            if (askResult == MessageBoxResult.Yes)
+            var window = new ArgumentsWindow(executablePath, arguments) { Owner = this };
+            return window.ShowDialog() == true ? window.Arguments : null;
+        }
+
+        private void AddItemToTaskScheduler(string selectedFilePath, string initialArguments = "")
+        {
+            if (initialArguments.Length == 0)
+            {
+                // 覆蓋既有項目時帶入原本的參數，避免遺失
+                initialArguments = DisplayItems.FirstOrDefault(item => item.ItemPath == selectedFilePath)?.Arguments ?? "";
+            }
+            string? arguments = AskArguments(selectedFilePath, initialArguments);
+            if (arguments != null)
             {
                 try
                 {
@@ -117,6 +128,7 @@ namespace FlickUAC
 
                     dynamic action = definition.Actions.Create(0); // 0 = 執行程式
                     action.Path = selectedFilePath;
+                    action.Arguments = arguments;
                     action.WorkingDirectory = System.IO.Path.GetDirectoryName(selectedFilePath);
 
                     // 6 = 建立或覆蓋，3 = 使用目前登入者的權杖
@@ -221,6 +233,7 @@ namespace FlickUAC
                             ItemPath = executablePath,
                             Icon = GetBitmapSourceFromPath(executablePath),
                             taskSchedulerName = (string)task.Path,
+                            Arguments = ((string?)actions[1].Arguments ?? "").Trim(),
                         });
                     }
                 }
@@ -327,18 +340,15 @@ namespace FlickUAC
                     {
                         string shortcutPath = saveFileDialog.FileName;
 
-                        WshShell shell = new WshShell();
-                        IWshShortcut shortcut = (IWshShortcut)shell.CreateShortcut(shortcutPath);
+                        using var shortcut = new WindowsShortcut
+                        {
+                            Path = "schtasks.exe",
+                            Arguments = $"/run /tn \"{item.taskSchedulerName}\"",// 捷徑目標指向 schtasks.exe 執行該任務
+                            IconLocation = $"{item.ItemPath}, 0", // 設定捷徑圖示為原始 .exe 的圖示
+                            WorkingDirectory = System.IO.Path.GetDirectoryName(item.ItemPath)
+                        };
+                        shortcut.Save(shortcutPath);
 
-                        // 捷徑目標指向 schtasks.exe 執行該任務
-                        shortcut.TargetPath = "schtasks.exe";
-                        shortcut.Arguments = $"/run /tn \"{item.taskSchedulerName}\"";
-
-                        // 設定捷徑圖示為原始 .exe 的圖示
-                        shortcut.IconLocation = $"{item.ItemPath}, 0";
-                        shortcut.WorkingDirectory = System.IO.Path.GetDirectoryName(item.ItemPath);
-
-                        shortcut.Save();
                     }
                 }
                 catch (Exception ex)
@@ -403,6 +413,33 @@ namespace FlickUAC
             }
         }
 
+        private void ItemArguments_Click(object sender, RoutedEventArgs e)
+        {
+            var selectedItems = ItemList.SelectedItems.Cast<UacItem>().ToList();
+
+            if (selectedItems.Count == 0) return;
+            foreach (var item in selectedItems)
+            {
+                string? arguments = AskArguments(item.ItemPath, item.Arguments);
+                if (arguments == null || arguments == item.Arguments) continue;
+                try
+                {
+                    dynamic folder = ConnectScheduler().GetFolder(@"\");
+                    dynamic definition = folder.GetTask(item.taskSchedulerName).Definition;
+                    dynamic actions = definition.Actions;
+                    dynamic action = actions[1];
+                    action.Arguments = arguments;
+                    // 6 = 建立或覆蓋，3 = 使用目前登入者的權杖
+                    folder.RegisterTaskDefinition(item.taskSchedulerName, definition, 6, null, null, 3);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(ex.Message, languageResource.Current.Error, MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            }
+            ReflashTaskSchedulerItem();
+        }
+
         private void ItemDelete_Click(object sender, RoutedEventArgs e)
         {
             var selectedItems = ItemList.SelectedItems.Cast<UacItem>().ToList();
@@ -435,6 +472,7 @@ namespace FlickUAC
         private void ItemList_SelectedCellsChanged(object sender, SelectedCellsChangedEventArgs e)
         {
             int selectedCount = ItemList.SelectedItems.Count;
+            ItemArguments.IsEnabled = selectedCount > 0;
             ItemDelete.IsEnabled = selectedCount > 0;
             ItemLocation.IsEnabled = selectedCount > 0;
         }
@@ -486,7 +524,11 @@ namespace FlickUAC
                     {
                         try
                         {
-                            AddItemToTaskScheduler(((IWshShortcut)new WshShell().CreateShortcut(file)).TargetPath);
+                            using var shortcut = WindowsShortcut.Load(file);
+                            if (!string.IsNullOrEmpty(shortcut.Path))
+                            {
+                                AddItemToTaskScheduler(shortcut.Path, shortcut.Arguments?.Trim() ?? string.Empty);
+                            }
                         }
                         catch (Exception ex)
                         {
