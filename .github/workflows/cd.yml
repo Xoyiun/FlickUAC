@@ -9,7 +9,7 @@ on:
       version:
         description: 'Version override (without leading "v", e.g. 1.0.0)'
         required: false
-        default: 'v'
+        default: '0.0.0-dev'
 
 permissions:
   contents: write
@@ -51,23 +51,9 @@ jobs:
         shell: pwsh
         run: |
           if ("${{ github.event_name }}" -eq "push") {
-            $raw = "${{ github.ref_name }}"
+            $ver = "${{ github.ref_name }}" -replace '^v', ''
           } else {
-            $ver = "${{ inputs.version }}"
-          }
-          if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "v0.0.0" }
-          $ver = $raw -replace '^v', ''
-          Write-Host "Resolved version: $ver"
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
-      - name: Resolve version
-        shell: pwsh
-        run: |
-          if ("${{ github.event_name }}" -eq "push") {
-            $raw = "${{ github.ref_name }}"
-            $ver = $raw -replace '^v', ''
-          } else {
-            $ver = "${{ inputs.version }}"
+            $ver = "${{ inputs.version }}" -replace '^v', ''
           }
           $ver = $ver.Trim()
           if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "0.0.0-dev" }
@@ -86,7 +72,6 @@ jobs:
             '-c', 'Release'
             '-r', '${{ env.RID }}'
             '--self-contained', '${{ matrix.self_contained }}'
-            '--no-restore'
             '-p:PublishSingleFile=true'
             '-p:DebugType=none'
             '-p:DebugSymbols=false'
@@ -104,13 +89,15 @@ jobs:
       - name: Package zip
         id: package
         shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $ver = "${{ steps.version.outputs.version }}"
+          $ver = if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) { "0.0.0-dev" } else { $env:APP_VERSION.Trim() }
           $zipName = "${{ env.APP_NAME }}-v${ver}-${{ env.RID }}-${{ matrix.variant }}.zip"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "publish/${{ matrix.variant }}/*" -DestinationPath "dist/$zipName" -Force
           Write-Host "Created dist/$zipName"
-          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
