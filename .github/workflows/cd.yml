@@ -52,11 +52,11 @@ jobs:
         run: |
           if ("${{ github.event_name }}" -eq "push") {
             $raw = "${{ github.ref_name }}"
-            $ver = $raw -replace '^v', ''
           } else {
             $ver = "${{ inputs.version }}"
-            if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "0.0.0-dev" }
           }
+          if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "v0.0.0" }
+          $ver = $raw -replace '^v', ''
           Write-Host "Resolved version: $ver"
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
