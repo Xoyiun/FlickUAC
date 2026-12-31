@@ -60,13 +60,26 @@ jobs:
           Write-Host "Resolved version: $ver"
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Restore dependencies
+      - name: Resolve version
         shell: pwsh
-        run: dotnet restore "${{ env.PROJECT_PATH }}" -r ${{ env.RID }}
+        run: |
+          if ("${{ github.event_name }}" -eq "push") {
+            $raw = "${{ github.ref_name }}"
+            $ver = $raw -replace '^v', ''
+          } else {
+            $ver = "${{ inputs.version }}"
+          }
+          $ver = $ver.Trim()
+          if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "0.0.0-dev" }
+          Write-Host "Resolved version: $ver"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Publish (${{ matrix.variant }})
         shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
+          $ver = if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) { "0.0.0-dev" } else { $env:APP_VERSION.Trim() }
           $publishDir = "publish/${{ matrix.variant }}"
           $publishArgs = @(
             "${{ env.PROJECT_PATH }}"
@@ -77,13 +90,14 @@ jobs:
             '-p:PublishSingleFile=true'
             '-p:DebugType=none'
             '-p:DebugSymbols=false'
-            '-p:Version=${{ steps.version.outputs.version }}'
+            "-p:Version=$ver"
             '-o', $publishDir
           )
           if ('${{ matrix.self_contained }}' -eq 'true') {
             $publishArgs += '-p:IncludeNativeLibrariesForSelfExtract=true'
             $publishArgs += '-p:EnableCompressionInSingleFile=true'
           }
+          Write-Host "Publishing version: $ver"
           dotnet publish @publishArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
