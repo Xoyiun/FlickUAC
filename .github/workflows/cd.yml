@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version override (without leading "v", e.g. 1.0.0)'
-        required: false
+        description: 'Version tag (with leading "v", e.g. v1.0.0)'
+        required: true
         default: 'v'
 
 permissions:
@@ -49,15 +49,23 @@ jobs:
       - name: Resolve version
         id: version
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if ("${{ github.event_name }}" -eq "push") {
-            $ver = "${{ github.ref_name }}" -replace '^v', ''
-          } else {
-            $ver = "${{ inputs.version }}" -replace '^v', ''
+          $raw = if ($env:EVENT_NAME -eq 'push') { $env:REF_NAME } else { $env:INPUT_VERSION }
+          $tag = "$raw".Trim()
+
+          if ($tag -cnotmatch '^v\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?$') {
+            Write-Error "Invalid version '$tag'. Please enter a version starting with lowercase 'v' (e.g. v1.0.0 or v1.0.0-beta.1)."
+            exit 1
           }
-          $ver = $ver.Trim()
-          if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "0.0.0-dev" }
-          Write-Host "Resolved version: $ver"
+
+          $ver = $tag.Substring(1)
+          Write-Host "Release tag: $tag"
+          Write-Host "MSBuild/NuGet version: $ver"
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Publish (${{ matrix.variant }})
@@ -65,7 +73,11 @@ jobs:
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $ver = if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) { "0.0.0-dev" } else { $env:APP_VERSION.Trim() }
+          $ver = "$env:APP_VERSION".Trim()
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            Write-Error "APP_VERSION is empty."
+            exit 1
+          }
           $publishDir = "publish/${{ matrix.variant }}"
           $publishArgs = @(
             "${{ env.PROJECT_PATH }}"
@@ -86,33 +98,60 @@ jobs:
           dotnet publish @publishArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package zip
+      - name: Prepare executable
         id: package
         shell: pwsh
         env:
-          APP_VERSION: ${{ steps.version.outputs.version }}
+          APP_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          $ver = if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) { "0.0.0-dev" } else { $env:APP_VERSION.Trim() }
-          $zipName = "${{ env.APP_NAME }}-v${ver}-${{ env.RID }}-${{ matrix.variant }}.zip"
+          $tag = "$env:APP_TAG".Trim()
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            Write-Error "APP_TAG is empty."
+            exit 1
+          }
+          $publishDir = "publish/${{ matrix.variant }}"
+          $files = @(Get-ChildItem -Path $publishDir -File)
+          if ($files.Count -ne 1 -or $files[0].Extension -ne '.exe') {
+            $list = ($files | ForEach-Object { $_.Name }) -join ', '
+            Write-Error "Expected a single .exe in $publishDir, but found $($files.Count) file(s): $list"
+            exit 1
+          }
+          $exeName = "${{ env.APP_NAME }}-${tag}-${{ env.RID }}-${{ matrix.variant }}.exe"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "publish/${{ matrix.variant }}/*" -DestinationPath "dist/$zipName" -Force
-          Write-Host "Created dist/$zipName"
-          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Copy-Item -Path $files[0].FullName -Destination "dist/$exeName" -Force
+          Write-Host "Prepared dist/$exeName"
+          "exe_name=$exeName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.APP_NAME }}-${{ matrix.variant }}
-          path: dist/${{ steps.package.outputs.zip_name }}
+          path: dist/${{ steps.package.outputs.exe_name }}
+          archive: false
           if-no-files-found: error
 
   release:
     name: Create GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
 
     steps:
+      - name: Resolve release tag
+        id: release_meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $raw = if ($env:EVENT_NAME -eq 'push') { $env:REF_NAME } else { $env:INPUT_VERSION }
+          $tag = "$raw".Trim()
+          if ($tag -cnotmatch '^v\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?$') {
+            Write-Error "Invalid tag '$tag'. Expected format like v1.0.0 or v1.0.0-beta.1."
+            exit 1
+          }
+          Write-Host "Release tag: $tag"
+          "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -132,9 +171,10 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
+          tag_name: ${{ steps.release_meta.outputs.tag_name }}
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') || contains(inputs.version, '-') }}
+          prerelease: ${{ contains(steps.release_meta.outputs.tag_name, '-') }}
+          fail_on_unmatched_files: true
           files: |
-            release-assets/*.zip
+            release-assets/*.exe
             release-assets/SHA256SUMS.txt
